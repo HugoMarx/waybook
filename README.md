@@ -5,7 +5,7 @@ Un carnet de route pour piloter plusieurs sessions Claude Code depuis Obsidian.
 - **Savoir où on en est** : un kanban « à qui de jouer », une fiche par ticket, avec ses documents et le lien vers sa session.
 - **Comprendre ce qui bloque** : on sélectionne un passage d'un document, on pose sa question, et la réponse de Claude arrive au même endroit.
 
-État : prototype local, pas encore publié.
+État : prototype. Il s'installe à la main, voir « Essayer ».
 
 ## Contenu
 
@@ -82,3 +82,7 @@ Le `+` rend la conversation repliable d'un clic sur son titre, ou sur sa flèche
 ## Garde-fou
 
 Une question posée dans une note n'autorise jamais un push, la validation d'un document ni une action visible par des tiers. Le mod le rappelle à Claude à chaque question.
+
+## Licence
+
+MIT, voir `LICENSE`.
