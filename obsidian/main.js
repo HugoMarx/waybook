@@ -277,7 +277,7 @@ function retrouver(contenu, { texte, debut, ligne }) {
     (anciennes.length === 1 ||
       extrait(avant, 0, debut) === extrait(apres, 0, ici) ||
       extrait(avant, ligne + 1) === extrait(apres, ici + taille))
-  if (!certain) throw new Error('le passage a changé, ou il se répète dans la note. Copie ta question, puis sélectionne-le à nouveau.')
+  if (!certain) throw new Error('le passage a changé, ou il se répète dans la note. Copie ta question, ferme le champ avec Échap, puis sélectionne-le à nouveau.')
   return ici + taille - 1
 }
 
