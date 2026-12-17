@@ -1,6 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { documentsDe } from './fiches'
+import type { Documents } from './fiches'
 import { questionsEnAttente, repondre } from './remarques'
 import type { Question } from './remarques'
 
@@ -18,6 +19,8 @@ export const register: Register = (on, options) => {
   let occupe = false
 
   on('session.start', async ($, e, next) => {
+    // Un `claude` lancé par une commande de la session hérite de son identifiant : il recevrait ses questions.
+    if (await $.env.get('CLAUDE_CODE_CHILD_SESSION')) return next(e)
     await $.tool.register({
       name: 'repondre',
       title: 'Répondre dans le document',
@@ -41,11 +44,11 @@ export const register: Register = (on, options) => {
       occupe = true
       try {
         const session = await maSession($)
-        for (const document of await documentsDe($, coffre, dossier, session)) {
-          await relever($, session, document).catch(() => vues.delete(document))
+        for (const document of (await documentsDe($, coffre, dossier, session)).documents) {
+          await relever($, session, document).catch(() => vues.delete(cleVue(session, document)))
         }
       } catch {
-        // Fiches absentes ou illisibles : nouvel essai à la période suivante.
+        // Dossier des fiches illisible : nouvel essai à la période suivante.
       } finally {
         occupe = false
       }
@@ -57,20 +60,32 @@ export const register: Register = (on, options) => {
   on('tool.run', { tool: 'mcp__waybook__repondre' }, async ($, e) => {
     const { document, fil, texte } = e as unknown as { document: string; fil: string; texte: string }
     // Relu à chaque réponse : la fiche a pu passer à une autre session depuis la question.
-    const documents = await documentsDe($, coffre, dossier, await maSession($)).catch((): string[] => [])
+    const { documents, illisibles } = await documentsDe($, coffre, dossier, await maSession($)).catch(
+      (): Documents => ({ documents: [], illisibles: [`${coffre}/${dossier}`] }),
+    )
     if (!documents.includes(document)) {
+      if (illisibles.length > 0) {
+        return {
+          deny:
+            `Fiches illisibles (${illisibles.join(', ')}), et aucune autre ne confie ${document} à cette session : ` +
+            'réessaie dans un instant, sinon réponds dans la session.',
+        }
+      }
       return { deny: `Aucune fiche ne confie ${document} à cette session : réponds dans la session.` }
     }
     for (let essai = 0; essai < ESSAIS; essai++) {
-      // La version d'abord : un changement pendant la lecture fait échouer l'écriture.
-      const { version } = await $.fs.stat(document)
-      const contenu = repondre(await $.fs.read(document), fil, texte)
+      let lu
+      try {
+        lu = await lire($, document)
+      } catch (erreur) {
+        return { deny: `Document ${document} illisible (${String(erreur)}) : réponds dans la session.` }
+      }
+      const contenu = repondre(lu.contenu, fil, texte)
       if (contenu === undefined) {
         return { deny: `Conversation ${fil} introuvable dans le document : réponds dans la session.` }
       }
-      if (version === undefined) break
       try {
-        const { isSet } = await $.fs.write(document, contenu, { ifVersion: version })
+        const { isSet } = await $.fs.write(document, contenu, { ifVersion: lu.version })
         if (isSet) return { result: 'Réponse écrite dans le document.' }
       } catch (erreur) {
         // Sans nouvel essai : une écriture interrompue peut laisser le document tronqué.
@@ -82,20 +97,41 @@ export const register: Register = (on, options) => {
   })
 }
 
+async function lire($: EngineInterface, document: string): Promise<{ version: number; contenu: string }> {
+  // La version d'abord : un changement pendant la lecture fait échouer l'écriture.
+  const { version } = await $.fs.stat(document)
+  if (version === undefined) throw new Error('version inconnue')
+
+  return { version, contenu: await $.fs.read(document) }
+}
+
+/** Par session aussi : après `/clear` en terminal, la nouvelle doit relire un document inchangé. */
+function cleVue(session: string, document: string): string {
+  return `${session}:${document}`
+}
+
 async function relever($: EngineInterface, session: string, document: string): Promise<void> {
   const { mtimeMs } = await $.fs.stat(document)
-  if (mtimeMs === vues.get(document)) return
+  const vue = cleVue(session, document)
+  if (mtimeMs === vues.get(vue)) return
+  // Avant les envois : un refus pendant la boucle l'efface pour que la question reparte.
+  vues.set(vue, mtimeMs)
   for (const question of questionsEnAttente(await $.fs.read(document))) {
-    const cle = `envoyee:${session}:${document}:${question.id}:${question.rang}`
+    const cle = `envoyee:${vue}:${question.id}:${question.rang}`
     if (enCours.has(cle) || (await $.store.get(cle)) !== undefined) continue
     enCours.add(cle)
     // Sans await : l'appel ne se résout qu'une fois la session libre.
-    void envoyer($, document, question, cle)
+    void envoyer($, document, question, cle, vue)
   }
-  vues.set(document, mtimeMs)
 }
 
-async function envoyer($: EngineInterface, document: string, question: Question, cle: string): Promise<void> {
+async function envoyer(
+  $: EngineInterface,
+  document: string,
+  question: Question,
+  cle: string,
+  vue: string,
+): Promise<void> {
   if (!signalees.has(cle)) $.ui.toast('Question Obsidian reçue')
   signalees.add(cle)
   try {
@@ -105,7 +141,7 @@ async function envoyer($: EngineInterface, document: string, question: Question,
     // Notée après l'envoi : une session fermée avant de l'avoir reçue la recevra à son retour.
     await $.store.set(cle, true)
   } catch {
-    vues.delete(document)
+    vues.delete(vue)
   } finally {
     enCours.delete(cle)
   }

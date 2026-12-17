@@ -21,11 +21,18 @@ const fiche = (session: string, ...documents: string[]) =>
 const question = (id: string, texte = 'pourquoi ?') =>
   `# Contrat\n## Colonnes\nLe total est arrondi.\n\n> [!claude|${id}] « est arrondi »\n> **Moi :** ${texte}\n`
 
+const fil = (envoi: string) => /fil « (\w+) »/.exec(envoi)?.[1]
+
 /** Un coffre en mémoire où `docs` et `raccourci` sont des liens vers `/reel`. */
-async function demarrer($: any, on: any, fichiers: Record<string, string>) {
+async function demarrer(
+  $: any,
+  on: any,
+  fichiers: Record<string, string>,
+  env: Record<string, string> = { CLAUDE_CODE_HOST_SESSION_ID: MOI },
+) {
   const clock = mock.clock(on)
   mock.store(on)
-  mock.env(on, { CLAUDE_CODE_HOST_SESSION_ID: MOI })
+  mock.env(on, env)
   const reel = (chemin: string) => chemin.replace(/^\/coffre\/(docs|raccourci)\//, '/reel/')
   const versions: Record<string, number> = {}
   const version = (chemin: string) => versions[chemin] ?? 1
@@ -33,6 +40,10 @@ async function demarrer($: any, on: any, fichiers: Record<string, string>) {
     clock,
     fichiers,
     envois: [] as string[],
+    outils: [] as string[],
+    illisibles: new Set<string>(),
+    sansVersion: false,
+    session: 'terminal_1',
     submit: (texte: string): unknown => ({ text: texte }),
     avantEcriture: () => {},
     ecrire(chemin: string, texte: string) {
@@ -43,7 +54,11 @@ async function demarrer($: any, on: any, fichiers: Record<string, string>) {
       $.tool.call({ tool: 'mcp__waybook__repondre', document, fil, texte }),
   }
   on('session.start', () => ({ cwd: '/tmp' }))
-  on('tool.register', (_: unknown, e: any) => ({ value: { tool: `mcp__waybook__${e.name}` } }))
+  on('session.id', () => ({ value: monde.session }))
+  on('tool.register', (_: unknown, e: any) => {
+    monde.outils.push(e.name)
+    return { value: { tool: `mcp__waybook__${e.name}` } }
+  })
   on('ui.toast', () => ({ value: undefined }))
   on('fs.list', (_: unknown, e: any) => ({
     value: Object.keys(fichiers)
@@ -54,10 +69,20 @@ async function demarrer($: any, on: any, fichiers: Record<string, string>) {
     const chemin = reel(e.path)
     if (fichiers[chemin] === undefined) throw new Error('ENOENT')
     return {
-      value: { kind: 'file', size: 1, mtimeMs: version(chemin), isLink: false, realPath: chemin, version: version(chemin) },
+      value: {
+        kind: 'file',
+        size: 1,
+        mtimeMs: version(chemin),
+        isLink: false,
+        realPath: chemin,
+        ...(monde.sansVersion ? {} : { version: version(chemin) }),
+      },
     }
   })
-  on('fs.read', (_: unknown, e: any) => ({ value: fichiers[reel(e.path)] }))
+  on('fs.read', (_: unknown, e: any) => {
+    if (monde.illisibles.has(reel(e.path))) return { deny: 'EACCES' }
+    return { value: fichiers[reel(e.path)] }
+  })
   on('fs.write', (_: unknown, e: any) => {
     monde.avantEcriture()
     if (e.ifVersion !== version(e.path)) return { value: { isSet: false, version: version(e.path) } }
@@ -109,7 +134,7 @@ test('une session ne reçoit que les questions des documents de ses fiches', OPT
     '/reel/DEMO-3/contrat.md': question('ddd'),
   })
 
-  expect(m.envois.map(t => /fil « (\w+) »/.exec(t)?.[1])).toEqual(['aaa', 'bbb'])
+  expect(m.envois.map(fil)).toEqual(['aaa', 'bbb'])
 })
 
 test('un document cité pour deux sessions ne part nulle part, même par deux chemins', OPTIONS, async ($, on) => {
@@ -149,6 +174,92 @@ test('un envoi refusé ou en erreur repart, sans doublon ensuite', OPTIONS, asyn
   expect(m.envois.length).toBe(3)
 })
 
+test('une question refusée pendant l’envoi des suivantes repart', OPTIONS, async ($, on) => {
+  const ids = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6']
+  let refuser = true
+  const m = await demarrer($, on, {
+    '/coffre/fiches/DEMO-1.md': fiche(MOI, 'docs/DEMO-1/contrat'),
+  })
+  m.submit = texte => (refuser && texte.includes('fil « q1 »') ? { drop: 'a Stop stands' } : { text: texte })
+  m.ecrire(CONTRAT, ids.map(id => question(id)).join('\n'))
+  await m.clock.advance(2000)
+  refuser = false
+  await m.clock.advance(6000)
+
+  expect(m.envois.map(fil)).toEqual([...ids, 'q1'])
+})
+
+test('un `claude` lancé par une commande de la session ne surveille rien', OPTIONS, async ($, on) => {
+  const m = await demarrer(
+    $,
+    on,
+    { '/coffre/fiches/DEMO-1.md': fiche(MOI, 'docs/DEMO-1/contrat'), [CONTRAT]: question('abc123') },
+    { CLAUDE_CODE_HOST_SESSION_ID: MOI, CLAUDE_CODE_CHILD_SESSION: '1' },
+  )
+
+  expect(m.envois).toEqual([])
+  expect(m.outils).toEqual([])
+})
+
+test('en terminal, une question en attente repart vers la session ouverte par /clear', OPTIONS, async ($, on) => {
+  const m = await demarrer(
+    $,
+    on,
+    { '/coffre/fiches/DEMO-1.md': fiche('terminal_1', 'docs/DEMO-1/contrat'), [CONTRAT]: question('abc123') },
+    {},
+  )
+  expect(m.envois.length).toBe(1)
+
+  m.session = 'terminal_2'
+  m.ecrire('/coffre/fiches/DEMO-1.md', fiche('terminal_2', 'docs/DEMO-1/contrat'))
+  await m.clock.advance(4000)
+
+  expect(m.envois.length).toBe(2)
+})
+
+test('une fiche illisible ne bloque pas les autres', OPTIONS, async ($, on) => {
+  const m = await demarrer($, on, {
+    '/coffre/fiches/DEMO-1.md': fiche(AUTRE, 'docs/DEMO-2/contrat'),
+    '/coffre/fiches/DEMO-2.md': fiche(MOI, 'docs/DEMO-1/contrat'),
+  })
+  m.illisibles.add('/coffre/fiches/DEMO-1.md')
+  m.ecrire(CONTRAT, question('abc123'))
+  await m.clock.advance(2000)
+  await m.repondre('abc123', 'Pour le client.')
+
+  expect(m.envois.length).toBe(1)
+  expect(m.fichiers[CONTRAT]).toContain('**Claude :** Pour le client.')
+})
+
+test('une fiche devenue illisible retient encore ses documents', OPTIONS, async ($, on) => {
+  const m = await demarrer($, on, {
+    '/coffre/fiches/DEMO-1.md': fiche(MOI, 'docs/DEMO-1/contrat'),
+    '/coffre/fiches/DEMO-2.md': fiche(AUTRE, 'docs/DEMO-1/contrat'),
+    [CONTRAT]: question('abc123'),
+  })
+  m.illisibles.add('/coffre/fiches/DEMO-2.md')
+  await m.clock.advance(4000)
+
+  expect(m.envois).toEqual([])
+})
+
+test('un refus de réponse dit si la fiche ou le document est illisible', OPTIONS, async ($, on) => {
+  const m = await demarrer($, on, {
+    '/coffre/fiches/DEMO-1.md': fiche(MOI, 'docs/DEMO-1/contrat'),
+    [CONTRAT]: question('abc123'),
+  })
+  m.illisibles.add('/coffre/fiches/DEMO-1.md')
+  expect((await m.repondre('abc123', 'Oui.')).text).toContain('Fiches illisibles (DEMO-1.md)')
+
+  m.illisibles = new Set([CONTRAT])
+  expect((await m.repondre('abc123', 'Oui.')).text).toContain(`Document ${CONTRAT} illisible`)
+
+  m.illisibles.clear()
+  m.sansVersion = true
+  expect((await m.repondre('abc123', 'Oui.')).text).toContain(`Document ${CONTRAT} illisible`)
+  expect(m.fichiers[CONTRAT]).toBe(question('abc123'))
+})
+
 test('une session que la fiche ne nomme plus n’écrit plus dans le document', OPTIONS, async ($, on) => {
   const m = await demarrer($, on, {
     '/coffre/fiches/DEMO-1.md': fiche(MOI, 'docs/DEMO-1/contrat'),
@@ -168,4 +279,14 @@ test('une fiche se lit en liste, entre crochets, avec ou sans lien de session', 
   })
   expect(lireFiche('---\nsession:\ndocuments:\n- "[[a]]"\n---')).toEqual({ session: '', documents: ['a.md'] })
   expect(lireFiche('Une note sans en-tête.')).toBe(undefined)
+})
+
+test('un commentaire YAML ne fait pas partie de la session', () => {
+  const session = (champ: string) => lireFiche(`---\nsession: ${champ}\n---`)?.session
+
+  expect(session('local_1 # revue')).toBe('local_1')
+  expect(session('"claude://code/continue?session=local_1" # revue')).toBe('local_1')
+  expect(session("'local_1' # revue")).toBe('local_1')
+  expect(session('# à remplir')).toBe('')
+  expect(session('local#1')).toBe('local#1')
 })

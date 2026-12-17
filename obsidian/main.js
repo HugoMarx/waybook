@@ -16,12 +16,15 @@ module.exports = class Waybook extends Plugin {
     this.callouts = new Map()
     this.registerMarkdownPostProcessor((el, ctx) => {
       this.contextes.set(el, ctx)
-      for (const callout of el.querySelectorAll('.callout[data-callout="claude"]')) {
+      const callouts = el.querySelectorAll('.callout[data-callout="claude"]')
+      if (callouts.length === 0) return
+      const cite = this.documents().has(this.cheminReel(ctx.sourcePath))
+      for (const callout of callouts) {
         const suivi = new MarkdownRenderChild(callout)
         suivi.register(() => this.callouts.delete(callout))
         ctx.addChild(suivi)
         this.callouts.set(callout, ctx.sourcePath)
-        this.completer(callout, this.documents().has(this.cheminReel(ctx.sourcePath)))
+        this.completer(callout, cite)
       }
     })
     // Au démarrage, les notes s'affichent avant que les fiches soient lues.
@@ -98,21 +101,28 @@ module.exports = class Waybook extends Plugin {
     for (const [callout, chemin] of this.callouts) this.completer(callout, documents.has(this.cheminReel(chemin)))
   }
 
-  vue() {
-    return this.app.workspace.getActiveViewOfType(MarkdownView) ?? undefined
+  /** La vue qui contient `noeud`. Aucune dans une note intégrée : ses lignes ne sont pas celles de la note affichée. */
+  vueDe(noeud) {
+    const element = noeud instanceof Element ? noeud : noeud.parentElement
+    if (!element || element.closest('.markdown-embed')) return undefined
+    let vue
+    this.app.workspace.iterateAllLeaves(({ view }) => {
+      if (view instanceof MarkdownView && view.contentEl.contains(element)) vue = view
+    })
+    return vue
   }
 
   /** La sélection en cours et sa dernière ligne dans la note, en mode lecture comme en édition. */
   cible() {
-    const vue = this.vue()
     const selection = window.getSelection()
-    if (vue === undefined || !selection?.rangeCount || selection.isCollapsed) return undefined
+    if (!selection?.rangeCount || selection.isCollapsed) return undefined
     const plage = selection.getRangeAt(0)
-    if (!vue.contentEl.contains(plage.commonAncestorContainer)) return undefined
+    const noeud = plage.endOffset === 0 ? plage.startContainer : plage.endContainer
+    const vue = this.vueDe(noeud)
+    if (vue === undefined || vue !== this.vueDe(plage.startContainer)) return undefined
     const passage = selection.toString().trim()
     if (passage === '' || !this.documents().has(this.cheminReel(vue.file?.path))) return undefined
 
-    const noeud = plage.endOffset === 0 ? plage.startContainer : plage.endContainer
     const element = noeud instanceof Element ? noeud : noeud.parentElement
     const fil = element?.closest('.callout[data-callout="claude"]')?.dataset.calloutMetadata
     const ligne = vue.getMode() === 'preview' ? this.ligneEnLecture(element) : vue.editor.getCursor('to').line
@@ -197,8 +207,10 @@ module.exports = class Waybook extends Plugin {
     bouton.addEventListener('mousedown', e => e.stopPropagation())
     bouton.addEventListener('click', e => {
       e.stopPropagation()
-      const vue = this.vue()
-      if (vue) this.saisir({ vue, fil, rect: bouton.getBoundingClientRect() })
+      const vue = this.vueDe(callout)
+      const chemin = this.callouts.get(callout)
+      if (vue !== undefined && vue.file?.path === chemin) this.saisir({ vue, fil, rect: bouton.getBoundingClientRect() })
+      else new Notice(`Réponse impossible ici : ouvre la note ${chemin}.`, 10000)
     })
   }
 

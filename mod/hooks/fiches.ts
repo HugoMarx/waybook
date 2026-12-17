@@ -1,17 +1,22 @@
 import type { EngineInterface } from 'claude-code'
 
 export type Fiche = { session: string; documents: string[] }
+export type Documents = { documents: string[]; illisibles: string[] }
 
 const ENTETE = /^---\r?\n([\s\S]*?)\r?\n---/
-const SESSION = /^session:[ \t]*(.*)$/m
+// Entre guillemets ou nue, sans le commentaire YAML qui peut suivre.
+const SESSION = /^session:[ \t]*(?:(["'])(.*?)\1|(.*?))[ \t]*(?:(?<=[ \t])#.*)?$/m
 // Du champ « documents » jusqu'au champ suivant : liste à puces ou entre crochets.
 const DOCUMENTS = /^documents:.*(?:\r?\n(?:[ \t-].*)?)*/m
 
-/** `undefined` si la note n'a pas d'en-tête. Même lecture que `fiche()` du plugin Obsidian. */
+const lues = new Map<string, string>()
+
+/** `undefined` si la note n'a pas d'en-tête. Même lecture que `documents()` du plugin Obsidian. */
 export function lireFiche(contenu: string): Fiche | undefined {
   const entete = ENTETE.exec(contenu)?.[1]
   if (entete === undefined) return undefined
-  const session = (SESSION.exec(entete)?.[1] ?? '').trim().replace(/^(["'])(.*)\1$/, '$2')
+  const champ = SESSION.exec(entete)
+  const session = (champ?.[2] ?? champ?.[3] ?? '').trim()
   const liens = (DOCUMENTS.exec(entete)?.[0] ?? '').matchAll(/\[\[([^\]|#]+)/g)
 
   return {
@@ -23,32 +28,41 @@ export function lireFiche(contenu: string): Fiche | undefined {
 /**
  * Chemins réels des documents dont les questions reviennent à `session`.
  * Un document cité pour deux sessions n'appartient à aucune.
+ * Une fiche illisible retient les documents de sa dernière lecture : elle peut les avoir confiés à une autre session.
  */
 export async function documentsDe(
   $: EngineInterface,
   coffre: string,
   dossier: string,
   session: string,
-): Promise<string[]> {
+): Promise<Documents> {
   const sessions = new Map<string, Set<string>>()
   const fiches = new Set<string>()
+  const illisibles: string[] = []
   for (const { name } of await $.fs.list(`${coffre}/${dossier}`)) {
     if (!name.endsWith('.md')) continue
     const chemin = `${coffre}/${dossier}/${name}`
     const reel = await cheminReel($, chemin)
     if (reel === undefined) continue
     fiches.add(reel)
-    const fiche = lireFiche(await $.fs.read(chemin))
+    const contenu = await $.fs.read(chemin).catch(() => undefined)
+    if (contenu === undefined) illisibles.push(name)
+    else lues.set(chemin, contenu)
+    const fiche = lireFiche(contenu ?? lues.get(chemin) ?? '')
     if (fiche === undefined || fiche.session === '') continue
     for (const document of fiche.documents) {
       const cible = await cheminReel($, `${coffre}/${document}`)
-      if (cible !== undefined) sessions.set(cible, (sessions.get(cible) ?? new Set()).add(fiche.session))
+      if (cible === undefined) continue
+      // '' n'est l'identifiant d'aucune session.
+      sessions.set(cible, (sessions.get(cible) ?? new Set()).add(contenu === undefined ? '' : fiche.session))
     }
   }
 
-  return [...sessions].flatMap(([document, citees]) =>
+  const documents = [...sessions].flatMap(([document, citees]) =>
     citees.size === 1 && citees.has(session) && !fiches.has(document) ? [document] : [],
   )
+
+  return { documents, illisibles }
 }
 
 async function cheminReel($: EngineInterface, chemin: string): Promise<string | undefined> {
