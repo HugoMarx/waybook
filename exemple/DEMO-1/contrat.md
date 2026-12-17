@@ -6,7 +6,7 @@ Document fictif, pour essayer Waybook : sélectionne un passage et clique sur «
 
 Un client qui quitte la boutique avec un panier plein reçoit un e-mail de rappel 24 heures plus tard. Un seul rappel part par panier.
 
-> [!claude|demo01] « Un seul rappel part par panier »
+> [!claude|demo01]+ « Un seul rappel part par panier »
 > **Moi :** Et s'il ajoute un article après le rappel ?
 >
 > **Claude :** Le panier reste le même, donc aucun second rappel ne part. Seul un nouveau panier relance le délai de 24 heures.

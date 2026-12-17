@@ -7,7 +7,7 @@ const NOTE = [
   '## Colonnes',
   'Le total est arrondi.',
   '',
-  '> [!claude|abc123] « est arrondi »',
+  '> [!claude|abc123]+ « est arrondi »',
   '> **Moi :** pourquoi ?',
   '> deuxième ligne',
   '',

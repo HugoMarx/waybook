@@ -294,7 +294,7 @@ function demander(contenu, ligne, passage, question) {
   const id = Math.random().toString(36).slice(2, 8).padEnd(6, '0')
   const citation = passage.replace(/\s+/g, ' ')
   const titre = citation.length > 200 ? `${citation.slice(0, 199)}…` : citation
-  const bloc = [`> [!claude|${id}] « ${titre} »`, ...entree(question)].map(l => retrait + l)
+  const bloc = [`> [!claude|${id}]+ « ${titre} »`, ...entree(question)].map(l => retrait + l)
   const colle = retrait !== '' && !lignes[fin].trimStart().startsWith('>')
   const suivanteVide = (lignes[fin + 1] ?? '').trim() === ''
   lignes.splice(fin + 1, 0, ...(colle ? [] : ['']), ...bloc, ...(retrait !== '' || suivanteVide ? [] : ['']))

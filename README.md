@@ -56,13 +56,15 @@ documents:
 ## Format d'une conversation
 
 ```markdown
-> [!claude|abc123] « passage sélectionné »
+> [!claude|abc123]+ « passage sélectionné »
 > **Moi :** question
 >
 > **Claude :** réponse
 ```
 
 Une question est en attente quand le dernier message est de « Moi ». Tout est dans la note : ni base de données, ni service externe.
+
+Le `+` rend la conversation repliable d'un clic sur son titre, ou sur sa flèche en édition. Elle se rouvre quand une réponse arrive et à la réouverture de la note. Avec `-` à la place, elle s'affiche repliée ; sans signe, elle ne se replie pas.
 
 ## Ce qui marche
 

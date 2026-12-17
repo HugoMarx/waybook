@@ -1,5 +1,5 @@
 // Une conversation est un callout posé par le plugin Obsidian Waybook :
-//   > [!claude|id] « passage »
+//   > [!claude|id]+ « passage »
 //   > **Moi :** question
 //   >
 //   > **Claude :** réponse
