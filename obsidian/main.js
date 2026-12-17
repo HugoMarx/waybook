@@ -1,0 +1,246 @@
+const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting } = require('obsidian')
+
+// La même note que l'option « note » du mod, ici relative au coffre.
+const REGLAGES = { note: 'DEMO-1/contrat.md' }
+const AUTEUR = 'Moi'
+const CLOTURE = /^\s*(`{3,}|~{3,})/
+const PUCE = /^(\s*)([-*+]|\d+[.)])\s+/
+const CALLOUT_CLAUDE = /^\s*> ?\[!claude\b/i
+
+module.exports = class Waybook extends Plugin {
+  async onload() {
+    this.reglages = { ...REGLAGES, ...(await this.loadData()) }
+    this.addSettingTab(new Reglages(this.app, this))
+    this.contextes = new WeakMap()
+    this.registerMarkdownPostProcessor((el, ctx) => {
+      if (ctx.sourcePath !== this.reglages.note) return
+      this.contextes.set(el, ctx)
+      for (const callout of el.querySelectorAll('.callout[data-callout="claude"]')) this.completer(callout)
+    })
+
+    this.addCommand({
+      id: 'demander',
+      name: 'Poser une question sur la sélection',
+      checkCallback: verifie => {
+        const cible = this.cible()
+        if (cible !== undefined && !verifie) this.saisir(cible)
+        return cible !== undefined
+      },
+    })
+
+    this.registerDomEvent(document, 'mouseup', e => {
+      if (!this.boite?.contains(e.target)) setTimeout(() => this.proposer(), 0)
+    })
+    this.registerDomEvent(document, 'mousedown', e => {
+      if (!this.boite?.contains(e.target) && !this.boite?.querySelector('textarea')?.value) this.fermer()
+    })
+    this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.fermer()))
+    this.register(() => this.fermer())
+  }
+
+  vue() {
+    const vue = this.app.workspace.getActiveViewOfType(MarkdownView)
+    return vue?.file?.path === this.reglages.note ? vue : undefined
+  }
+
+  /** La sélection en cours et sa dernière ligne dans la note, en mode lecture comme en édition. */
+  cible() {
+    const vue = this.vue()
+    const selection = window.getSelection()
+    if (vue === undefined || !selection?.rangeCount || selection.isCollapsed) return undefined
+    const plage = selection.getRangeAt(0)
+    if (!vue.contentEl.contains(plage.commonAncestorContainer)) return undefined
+    const passage = selection.toString().trim()
+    if (passage === '') return undefined
+
+    const noeud = plage.endOffset === 0 ? plage.startContainer : plage.endContainer
+    const element = noeud instanceof Element ? noeud : noeud.parentElement
+    const fil = element?.closest('.callout[data-callout="claude"]')?.dataset.calloutMetadata
+    const ligne = vue.getMode() === 'preview' ? this.ligneEnLecture(element) : vue.editor.getCursor('to').line
+    if (ligne === undefined) return undefined
+
+    return { vue, plage, passage, ligne, fil: fil || undefined }
+  }
+
+  ligneEnLecture(element) {
+    for (let el = element; el; el = el.parentElement) {
+      const infos = this.contextes.get(el)?.getSectionInfo(el)
+      if (!infos) continue
+      const item = element.closest('li[data-line]')
+      return item && el.contains(item) ? infos.lineStart + Number(item.dataset.line) : infos.lineEnd
+    }
+    return undefined
+  }
+
+  proposer() {
+    if (this.boite?.querySelector('textarea')) return
+    this.fermer()
+    const cible = this.cible()
+    if (cible === undefined) return
+    this.boite = this.poser(cible.plage.getBoundingClientRect())
+    const bouton = this.boite.createEl('button', { text: cible.fil ? 'Relancer Claude' : 'Demander à Claude' })
+    // mousedown : un clic viderait d'abord la sélection. Sans stopPropagation, ce même clic refermerait le champ.
+    bouton.addEventListener('mousedown', e => {
+      e.preventDefault()
+      e.stopPropagation()
+      this.saisir(cible)
+    })
+  }
+
+  saisir(cible) {
+    this.fermer()
+    if (cible.plage) CSS.highlights.set('waybook', new Highlight(cible.plage.cloneRange()))
+    this.boite = this.poser(cible.rect ?? cible.plage.getBoundingClientRect())
+    const champ = this.boite.createEl('textarea', { attr: { rows: '2', placeholder: 'Ta question à Claude…' } })
+    this.boite.createDiv({ cls: 'waybook-aide', text: 'Entrée : envoyer · Maj+Entrée : à la ligne · Échap : annuler' })
+    champ.addEventListener('keydown', e => {
+      e.stopPropagation()
+      if (e.key === 'Escape') this.fermer()
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return
+      e.preventDefault()
+      const question = champ.value.trim()
+      if (question !== '') void this.envoyer(cible, question)
+    })
+    champ.focus()
+  }
+
+  async envoyer({ vue, passage, ligne, fil }, question) {
+    try {
+      if (vue.getMode() === 'source') await vue.save()
+      await this.app.vault.process(vue.file, contenu =>
+        fil ? relancer(contenu, fil, question) : demander(contenu, ligne, passage, question),
+      )
+      this.fermer()
+    } catch (erreur) {
+      new Notice(`Question non envoyée : ${erreur.message}`)
+    }
+  }
+
+  completer(callout) {
+    const fil = callout.dataset.calloutMetadata
+    const contenu = callout.querySelector('.callout-content')
+    if (!fil || !contenu) return
+    const auteurs = [...contenu.querySelectorAll('p > strong:first-child')]
+      .map(s => s.textContent)
+      .filter(t => t === `${AUTEUR} :` || t === 'Claude :')
+    if (auteurs.at(-1) !== 'Claude :') {
+      contenu.createDiv({ cls: 'waybook-attente', text: 'En attente de Claude…' })
+      return
+    }
+    const bouton = contenu.createEl('button', { cls: 'waybook-repondre', text: 'Répondre' })
+    bouton.addEventListener('mousedown', e => e.stopPropagation())
+    bouton.addEventListener('click', e => {
+      e.stopPropagation()
+      const vue = this.vue()
+      if (vue) this.saisir({ vue, fil, rect: bouton.getBoundingClientRect() })
+    })
+  }
+
+  poser(rect) {
+    const boite = document.body.createDiv({ cls: 'waybook-boite' })
+    boite.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 440))}px`
+    boite.style.top = `${Math.min(rect.bottom + 6, window.innerHeight - 120)}px`
+    return boite
+  }
+
+  fermer() {
+    CSS.highlights.delete('waybook')
+    this.boite?.remove()
+    this.boite = undefined
+  }
+}
+
+class Reglages extends PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin)
+    this.plugin = plugin
+  }
+
+  display() {
+    this.containerEl.empty()
+    new Setting(this.containerEl)
+      .setName('Note surveillée')
+      .setDesc('Chemin dans le coffre. Doit désigner la même note que l’option « note » du mod Claude Code.')
+      .addText(champ =>
+        champ.setValue(this.plugin.reglages.note).onChange(async valeur => {
+          this.plugin.reglages.note = valeur.trim()
+          await this.plugin.saveData(this.plugin.reglages)
+        }),
+      )
+  }
+}
+
+function demander(contenu, ligne, passage, question) {
+  const lignes = contenu.split('\n')
+  let { fin, retrait } = finDeBloc(lignes, ligne)
+  // Les questions déjà posées sous ce passage restent au-dessus.
+  for (;;) {
+    let suivante = fin + 1
+    while (suivante < lignes.length && lignes[suivante].trim() === '') suivante++
+    if (!CALLOUT_CLAUDE.test(lignes[suivante] ?? '')) break
+    fin = finDeBloc(lignes, suivante).fin
+  }
+  const id = Math.random().toString(36).slice(2, 8).padEnd(6, '0')
+  const citation = passage.replace(/\s+/g, ' ')
+  const titre = citation.length > 200 ? `${citation.slice(0, 199)}…` : citation
+  const bloc = [`> [!claude|${id}] « ${titre} »`, ...entree(question)].map(l => retrait + l)
+  const colle = retrait !== '' && !lignes[fin].trimStart().startsWith('>')
+  const suivanteVide = (lignes[fin + 1] ?? '').trim() === ''
+  lignes.splice(fin + 1, 0, ...(colle ? [] : ['']), ...bloc, ...(retrait !== '' || suivanteVide ? [] : ['']))
+  return lignes.join('\n')
+}
+
+function relancer(contenu, fil, question) {
+  const lignes = contenu.split('\n')
+  const debut = lignes.findIndex(l => CALLOUT_CLAUDE.test(l) && l.includes(`[!claude|${fil}]`))
+  if (debut === -1) throw new Error('la conversation a disparu de la note')
+  const retrait = /^\s*/.exec(lignes[debut])[0]
+  let fin = debut
+  while ((lignes[fin + 1] ?? '').trimStart().startsWith('>')) fin++
+  lignes.splice(fin + 1, 0, ...['>', ...entree(question)].map(l => retrait + l))
+  return lignes.join('\n')
+}
+
+function entree(question) {
+  return `**${AUTEUR} :** ${question}`.split('\n').map(l => `> ${l}`.trimEnd())
+}
+
+/** Dernière ligne du bloc Markdown qui contient `ligne`, et retrait à donner au callout. */
+function finDeBloc(lignes, ligne) {
+  const texte = i => lignes[i] ?? ''
+  const vide = i => i >= lignes.length || texte(i).trim() === ''
+
+  if (texte(0) === '---') {
+    const fin = lignes.indexOf('---', 1)
+    if (ligne <= fin) return { fin, retrait: '' }
+  }
+  for (let i = 0; i <= ligne; i++) {
+    const marque = CLOTURE.exec(texte(i))?.[1]
+    if (marque === undefined) continue
+    let fin = i + 1
+    while (fin < lignes.length && !(texte(fin).trim().startsWith(marque) && /^[`~]+$/.test(texte(fin).trim()))) fin++
+    if (ligne <= fin) return { fin: Math.min(fin, lignes.length - 1), retrait: '' }
+    i = fin
+  }
+  if (/^#{1,6} /.test(texte(ligne))) return { fin: ligne, retrait: '' }
+
+  const puce = PUCE.exec(texte(ligne))
+  let fin = ligne
+  if (puce !== null) {
+    const base = puce[1].length
+    while (!vide(fin + 1) && !/^#{1,6} /.test(texte(fin + 1))) {
+      const autre = PUCE.exec(texte(fin + 1))
+      if (autre !== null && autre[1].length <= base) break
+      fin++
+    }
+    return { fin, retrait: ' '.repeat(base + puce[2].length + 1) }
+  }
+  const citation = texte(ligne).trimStart().startsWith('>')
+  while (!vide(fin + 1)) {
+    const suivante = texte(fin + 1)
+    if (/^#{1,6} /.test(suivante) || CLOTURE.test(suivante) || PUCE.test(suivante)) break
+    if (suivante.trimStart().startsWith('>') !== citation) break
+    fin++
+  }
+  return { fin, retrait: '' }
+}

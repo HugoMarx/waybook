@@ -1,0 +1,13 @@
+{
+  "name": "waybook",
+  "version": "0.1.0",
+  "description": "Envoie à la session les questions posées dans une note Obsidian et y écrit les réponses",
+  "userConfig": {
+    "note": {
+      "type": "string",
+      "title": "Note surveillée",
+      "description": "Chemin absolu de la note Obsidian dont les questions arrivent dans la session.",
+      "default": ""
+    }
+  }
+}

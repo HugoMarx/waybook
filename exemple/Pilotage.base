@@ -1,0 +1,33 @@
+filters:
+  and:
+    - file.inFolder("fiches")
+formulas:
+  ouvrir: link(session, "Ouvrir la session")
+properties:
+  note.titre:
+    displayName: Ticket
+  note.etape:
+    displayName: Étape
+  note.projet:
+    displayName: Projet
+  note.documents:
+    displayName: Documents
+  formula.ouvrir:
+    displayName: Session
+views:
+  - type: kanban
+    name: À qui de jouer
+    groupBy:
+      property: tour
+      direction: ASC
+    groupOrder:
+      - à toi
+      - agent
+      - PR ouverte
+      - fini
+    order:
+      - titre
+      - etape
+      - projet
+      - documents
+      - formula.ouvrir
