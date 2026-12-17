@@ -49,7 +49,7 @@ documents:
 ```
 
 - Les liens de `documents` donnent le chemin complet depuis la racine du coffre. Un document peut se trouver derrière un lien symbolique.
-- Le bouton n'apparaît que sur un document cité par une fiche, jamais sur une fiche ni dans une note intégrée (`![[…]]`) : il faut ouvrir la note elle-même.
+- Les boutons n'apparaissent que sur un document cité par une fiche, jamais sur une fiche. Dans une note intégrée (`![[…]]`), « Demander à Claude » n'apparaît pas et « Répondre » refuse en expliquant pourquoi : il faut ouvrir la note elle-même.
 - Sans session, ou si deux fiches citent le document pour des sessions différentes, le bouton explique le problème et rien n'est écrit.
 - Si la fiche change de session, la nouvelle reçoit toutes les questions restées sans réponse et l'ancienne ne peut plus écrire dans le document.
 

@@ -167,13 +167,18 @@ module.exports = class Waybook extends Plugin {
     this.boite = this.poser(cible.rect ?? cible.plage.getBoundingClientRect())
     const champ = this.boite.createEl('textarea', { attr: { rows: '2', placeholder: 'Ta question à Claude…' } })
     this.boite.createDiv({ cls: 'waybook-aide', text: 'Entrée : envoyer · Maj+Entrée : à la ligne · Échap : annuler' })
-    champ.addEventListener('keydown', e => {
+    // Le champ reste ouvert pendant l'écriture : une seconde Entrée écrirait la question deux fois.
+    let enCours = false
+    champ.addEventListener('keydown', async e => {
       e.stopPropagation()
       if (e.key === 'Escape') this.fermer()
       if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return
       e.preventDefault()
       const question = champ.value.trim()
-      if (question !== '') void this.envoyer(cible, question)
+      if (question === '' || enCours) return
+      enCours = true
+      await this.envoyer(cible, question)
+      enCours = false
     })
     champ.focus()
   }
