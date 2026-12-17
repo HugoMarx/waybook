@@ -70,6 +70,7 @@ Une question est en attente quand le dernier message est de « Moi ». Tout est 
 - Plusieurs documents et plusieurs sessions à la fois, chaque question allant à la bonne session.
 - Une question posée pendant que Claude travaille attend la fin du tour. Après un arrêt, elle part à la suite du prochain message envoyé à la session.
 - Une modification du document pendant la réponse est gardée.
+- Si la note change pendant la saisie, la question va sous le bon passage. Si le passage lui-même a changé, rien n'est écrit et le texte saisi reste.
 
 ## Ce qui manque
 

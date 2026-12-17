@@ -112,7 +112,7 @@ module.exports = class Waybook extends Plugin {
     return vue
   }
 
-  /** La sélection en cours et sa dernière ligne dans la note, en mode lecture comme en édition. */
+  /** La sélection en cours et ses lignes dans la note, en mode lecture comme en édition. */
   cible() {
     const selection = window.getSelection()
     if (!selection?.rangeCount || selection.isCollapsed) return undefined
@@ -125,18 +125,24 @@ module.exports = class Waybook extends Plugin {
 
     const element = noeud instanceof Element ? noeud : noeud.parentElement
     const fil = element?.closest('.callout[data-callout="claude"]')?.dataset.calloutMetadata
-    const ligne = vue.getMode() === 'preview' ? this.ligneEnLecture(element) : vue.editor.getCursor('to').line
-    if (ligne === undefined) return undefined
+    const endroit = vue.getMode() === 'preview' ? this.endroitEnLecture(element) : this.endroitEnEdition(vue.editor)
+    if (endroit === undefined) return undefined
 
-    return { vue, plage, passage, ligne, fil: fil || undefined }
+    return { vue, plage, passage, endroit, fil: fil || undefined }
   }
 
-  ligneEnLecture(element) {
+  endroitEnEdition(editor) {
+    return { texte: editor.getValue(), debut: editor.getCursor('from').line, ligne: editor.getCursor('to').line }
+  }
+
+  endroitEnLecture(element) {
     for (let el = element; el; el = el.parentElement) {
       const infos = this.contextes.get(el)?.getSectionInfo(el)
       if (!infos) continue
       const item = element.closest('li[data-line]')
-      return item && el.contains(item) ? infos.lineStart + Number(item.dataset.line) : infos.lineEnd
+      if (!item || !el.contains(item)) return { texte: infos.text, debut: infos.lineStart, ligne: infos.lineEnd }
+      const ligne = infos.lineStart + Number(item.dataset.line)
+      return { texte: infos.text, debut: ligne, ligne }
     }
     return undefined
   }
@@ -183,11 +189,11 @@ module.exports = class Waybook extends Plugin {
     champ.focus()
   }
 
-  async envoyer({ vue, passage, ligne, fil }, question) {
+  async envoyer({ vue, passage, endroit, fil }, question) {
     try {
       if (vue.getMode() === 'source') await vue.save()
       await this.app.vault.process(vue.file, contenu =>
-        fil ? relancer(contenu, fil, question) : demander(contenu, ligne, passage, question),
+        fil ? relancer(contenu, fil, question) : demander(contenu, retrouver(contenu, endroit), passage, question),
       )
       this.fermer()
     } catch (erreur) {
@@ -252,6 +258,27 @@ class Reglages extends PluginSettingTab {
         }),
       )
   }
+}
+
+/** Ligne actuelle de la fin du passage, d'après le texte de la note à la sélection : elle a pu changer pendant la saisie. */
+function retrouver(contenu, { texte, debut, ligne }) {
+  // trim : l'éditeur ne garde pas les fins de ligne Windows du fichier.
+  const [avant, apres] = [texte, contenu].map(t => t.split('\n').map(l => l.trim()))
+  const extrait = (lignes, de, a) => lignes.slice(de, a).join('\n')
+  const taille = ligne + 1 - debut
+  const passage = extrait(avant, debut, ligne + 1)
+  const positions = lignes => lignes.flatMap((_, i) => (extrait(lignes, i, i + taille) === passage ? [i] : []))
+  const anciennes = positions(avant)
+  const nouvelles = positions(apres)
+  const ici = nouvelles[anciennes.indexOf(debut)]
+  // Entre passages identiques, le rang ne suffit pas : l'un a pu disparaître et un autre apparaître ailleurs.
+  const certain =
+    anciennes.length === nouvelles.length &&
+    (anciennes.length === 1 ||
+      extrait(avant, 0, debut) === extrait(apres, 0, ici) ||
+      extrait(avant, ligne + 1) === extrait(apres, ici + taille))
+  if (!certain) throw new Error('le passage a changé, ou il se répète dans la note. Copie ta question, puis sélectionne-le à nouveau.')
+  return ici + taille - 1
 }
 
 function demander(contenu, ligne, passage, question) {
