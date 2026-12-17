@@ -33,6 +33,10 @@ test('un encadré sans identifiant, ou montré dans un bloc de code, ne part pas
   expect(questionsEnAttente('```\ncode\n```\n' + question).length).toBe(1)
 })
 
+test('le signe de repli ne fait pas partie du passage', () => {
+  expect(questionsEnAttente(NOTE).map(q => q.passage)).toEqual(['« est arrondi »'])
+})
+
 test('une conversation supprimée ne reçoit rien', () => {
   expect(repondre(NOTE, 'zzz999', 'Oui.')).toBe(undefined)
 })

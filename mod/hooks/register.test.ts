@@ -19,7 +19,7 @@ const fiche = (session: string, ...documents: string[]) =>
   ].join('\n')
 
 const question = (id: string, texte = 'pourquoi ?') =>
-  `# Contrat\n## Colonnes\nLe total est arrondi.\n\n> [!claude|${id}] « est arrondi »\n> **Moi :** ${texte}\n`
+  `# Contrat\n## Colonnes\nLe total est arrondi.\n\n> [!claude|${id}]+ « est arrondi »\n> **Moi :** ${texte}\n`
 
 const fil = (envoi: string) => /fil « (\w+) »/.exec(envoi)?.[1]
 
