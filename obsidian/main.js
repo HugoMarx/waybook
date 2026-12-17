@@ -253,7 +253,7 @@ class Reglages extends PluginSettingTab {
       .addText(champ =>
         champ.setValue(this.plugin.reglages.fiches).onChange(async valeur => {
           this.plugin.reglages.fiches = valeur.trim().replace(/^\/+|\/+$/g, '')
-          this.actualiser()
+          this.plugin.actualiser()
           await this.plugin.saveData(this.plugin.reglages)
         }),
       )

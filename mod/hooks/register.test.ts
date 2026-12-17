@@ -45,6 +45,7 @@ async function demarrer(
     sansVersion: false,
     session: 'terminal_1',
     submit: (texte: string): unknown => ({ text: texte }),
+    apresLecture: (_chemin: string) => {},
     avantEcriture: () => {},
     ecrire(chemin: string, texte: string) {
       fichiers[chemin] = texte
@@ -81,7 +82,9 @@ async function demarrer(
   })
   on('fs.read', (_: unknown, e: any) => {
     if (monde.illisibles.has(reel(e.path))) return { deny: 'EACCES' }
-    return { value: fichiers[reel(e.path)] }
+    const value = fichiers[reel(e.path)]
+    monde.apresLecture(reel(e.path))
+    return { value }
   })
   on('fs.write', (_: unknown, e: any) => {
     monde.avantEcriture()
@@ -155,6 +158,21 @@ test('une modification pendant la réponse est gardée', OPTIONS, async ($, on) 
   let reste = 2
   m.avantEcriture = () => {
     if (reste-- > 0) m.ecrire(CONTRAT, `Ajout ${reste}.\n${m.fichiers[CONTRAT]}`)
+  }
+  await m.repondre('abc123', 'Pour le client.')
+
+  expect(m.fichiers[CONTRAT]).toContain('Ajout 0.\nAjout 1.\n# Contrat')
+  expect(m.fichiers[CONTRAT]).toContain('**Claude :** Pour le client.')
+})
+
+test('une modification entre la lecture et l’écriture de la réponse est gardée', OPTIONS, async ($, on) => {
+  const m = await demarrer($, on, {
+    '/coffre/fiches/DEMO-1.md': fiche(MOI, 'docs/DEMO-1/contrat'),
+    [CONTRAT]: question('abc123'),
+  })
+  let reste = 2
+  m.apresLecture = chemin => {
+    if (chemin === CONTRAT && reste-- > 0) m.ecrire(CONTRAT, `Ajout ${reste}.\n${m.fichiers[CONTRAT]}`)
   }
   await m.repondre('abc123', 'Pour le client.')
 
