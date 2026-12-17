@@ -1,12 +1,18 @@
 {
   "name": "waybook",
-  "version": "0.1.0",
-  "description": "Envoie à la session les questions posées dans une note Obsidian et y écrit les réponses",
+  "version": "0.2.0",
+  "description": "Envoie à chaque session les questions posées dans ses documents Obsidian et y écrit les réponses",
   "userConfig": {
-    "note": {
+    "coffre": {
       "type": "string",
-      "title": "Note surveillée",
-      "description": "Chemin absolu de la note Obsidian dont les questions arrivent dans la session.",
+      "title": "Coffre Obsidian",
+      "description": "Chemin absolu de la racine du coffre.",
+      "default": ""
+    },
+    "fiches": {
+      "type": "string",
+      "title": "Dossier des fiches",
+      "description": "Chemin dans le coffre du dossier qui contient les fiches. Le même que dans le plugin Obsidian.",
       "default": ""
     }
   }

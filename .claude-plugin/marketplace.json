@@ -1,0 +1,5 @@
+{
+  "name": "waybook",
+  "owner": { "name": "Hugo Marx" },
+  "plugins": [{ "name": "waybook", "source": "./mod" }]
+}

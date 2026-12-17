@@ -1,7 +1,8 @@
-const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting } = require('obsidian')
+const { realpathSync } = require('fs')
+const { MarkdownRenderChild, MarkdownView, Notice, Plugin, PluginSettingTab, Setting } = require('obsidian')
 
-// La même note que l'option « note » du mod, ici relative au coffre.
-const REGLAGES = { note: 'DEMO-1/contrat.md' }
+// Le même dossier que l'option « fiches » du mod.
+const REGLAGES = { fiches: 'fiches' }
 const AUTEUR = 'Moi'
 const CLOTURE = /^\s*(`{3,}|~{3,})/
 const PUCE = /^(\s*)([-*+]|\d+[.)])\s+/
@@ -12,11 +13,19 @@ module.exports = class Waybook extends Plugin {
     this.reglages = { ...REGLAGES, ...(await this.loadData()) }
     this.addSettingTab(new Reglages(this.app, this))
     this.contextes = new WeakMap()
+    this.callouts = new Map()
     this.registerMarkdownPostProcessor((el, ctx) => {
-      if (ctx.sourcePath !== this.reglages.note) return
       this.contextes.set(el, ctx)
-      for (const callout of el.querySelectorAll('.callout[data-callout="claude"]')) this.completer(callout)
+      for (const callout of el.querySelectorAll('.callout[data-callout="claude"]')) {
+        const suivi = new MarkdownRenderChild(callout)
+        suivi.register(() => this.callouts.delete(callout))
+        ctx.addChild(suivi)
+        this.callouts.set(callout, ctx.sourcePath)
+        this.completer(callout, this.documents().has(this.cheminReel(ctx.sourcePath)))
+      }
     })
+    // Au démarrage, les notes s'affichent avant que les fiches soient lues.
+    this.registerEvent(this.app.metadataCache.on('resolved', () => this.actualiser()))
 
     this.addCommand({
       id: 'demander',
@@ -38,9 +47,59 @@ module.exports = class Waybook extends Plugin {
     this.register(() => this.fermer())
   }
 
+  /** Par chemin réel, chaque document cité : ses fiches et leurs sessions. Même règle que `documentsDe()` du mod. */
+  documents() {
+    const { vault, metadataCache } = this.app
+    const documents = new Map()
+    const fiches = vault.getMarkdownFiles().filter(f => f.parent?.path === this.reglages.fiches)
+    for (const fiche of fiches) {
+      const entete = metadataCache.getFileCache(fiche)?.frontmatter
+      const lien = String(entete?.session ?? '').trim()
+      const session = /[?&]session=([^&\s]+)/.exec(lien)?.[1] ?? lien
+      for (const [, brut] of [entete?.documents ?? []].flat().join('\n').matchAll(/\[\[([^\]|#]+)/g)) {
+        const cible = brut.trim()
+        const complet = vault.getFileByPath(cible.endsWith('.md') ? cible : `${cible}.md`)
+        const reel = this.cheminReel((complet ?? metadataCache.getFirstLinkpathDest(cible, fiche.path))?.path)
+        if (reel === undefined) continue
+        const document = documents.get(reel) ?? { fiches: new Set(), sessions: new Set(), complet: false }
+        documents.set(reel, document)
+        document.fiches.add(fiche.basename)
+        // Le mod ne suit que les chemins complets.
+        if (complet === null) continue
+        document.complet = true
+        if (session !== '') document.sessions.add(session)
+      }
+    }
+    for (const fiche of fiches) documents.delete(this.cheminReel(fiche.path))
+    return documents
+  }
+
+  cheminReel(chemin) {
+    try {
+      return realpathSync(this.app.vault.adapter.getFullPath(chemin))
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Pourquoi une question sur ce document n'arriverait à aucune session. */
+  refus(chemin) {
+    const document = this.documents().get(this.cheminReel(chemin))
+    if (document === undefined) return 'aucune fiche ne cite ce document.'
+    const fiches = [...document.fiches].join(', ')
+    if (!document.complet) return `le lien vers ce document doit donner son chemin complet dans le coffre (fiche : ${fiches}).`
+    if (document.sessions.size === 0) return `la fiche ne nomme aucune session (${fiches}).`
+    if (document.sessions.size > 1) return `ce document est cité pour des sessions différentes (${fiches}).`
+    return undefined
+  }
+
+  actualiser() {
+    const documents = this.documents()
+    for (const [callout, chemin] of this.callouts) this.completer(callout, documents.has(this.cheminReel(chemin)))
+  }
+
   vue() {
-    const vue = this.app.workspace.getActiveViewOfType(MarkdownView)
-    return vue?.file?.path === this.reglages.note ? vue : undefined
+    return this.app.workspace.getActiveViewOfType(MarkdownView) ?? undefined
   }
 
   /** La sélection en cours et sa dernière ligne dans la note, en mode lecture comme en édition. */
@@ -51,7 +110,7 @@ module.exports = class Waybook extends Plugin {
     const plage = selection.getRangeAt(0)
     if (!vue.contentEl.contains(plage.commonAncestorContainer)) return undefined
     const passage = selection.toString().trim()
-    if (passage === '') return undefined
+    if (passage === '' || !this.documents().has(this.cheminReel(vue.file?.path))) return undefined
 
     const noeud = plage.endOffset === 0 ? plage.startContainer : plage.endContainer
     const element = noeud instanceof Element ? noeud : noeud.parentElement
@@ -89,6 +148,11 @@ module.exports = class Waybook extends Plugin {
 
   saisir(cible) {
     this.fermer()
+    const refus = this.refus(cible.vue.file.path)
+    if (refus !== undefined) {
+      new Notice(`Question impossible : ${refus}`, 10000)
+      return
+    }
     if (cible.plage) CSS.highlights.set('waybook', new Highlight(cible.plage.cloneRange()))
     this.boite = this.poser(cible.rect ?? cible.plage.getBoundingClientRect())
     const champ = this.boite.createEl('textarea', { attr: { rows: '2', placeholder: 'Ta question à Claude…' } })
@@ -116,7 +180,9 @@ module.exports = class Waybook extends Plugin {
     }
   }
 
-  completer(callout) {
+  completer(callout, cite) {
+    callout.querySelector('.waybook-attente, .waybook-repondre')?.remove()
+    if (!cite) return
     const fil = callout.dataset.calloutMetadata
     const contenu = callout.querySelector('.callout-content')
     if (!fil || !contenu) return
@@ -159,11 +225,12 @@ class Reglages extends PluginSettingTab {
   display() {
     this.containerEl.empty()
     new Setting(this.containerEl)
-      .setName('Note surveillée')
-      .setDesc('Chemin dans le coffre. Doit désigner la même note que l’option « note » du mod Claude Code.')
+      .setName('Dossier des fiches')
+      .setDesc('Chemin dans le coffre. Le même que l’option « fiches » du mod Claude Code.')
       .addText(champ =>
-        champ.setValue(this.plugin.reglages.note).onChange(async valeur => {
-          this.plugin.reglages.note = valeur.trim()
+        champ.setValue(this.plugin.reglages.fiches).onChange(async valeur => {
+          this.plugin.reglages.fiches = valeur.trim().replace(/^\/+|\/+$/g, '')
+          this.actualiser()
           await this.plugin.saveData(this.plugin.reglages)
         }),
       )

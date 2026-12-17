@@ -1,9 +1,9 @@
 {
   "id": "waybook",
   "name": "Waybook",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minAppVersion": "1.8.7",
-  "description": "Pose une question à Claude sur un passage sélectionné, directement dans la note.",
+  "description": "Pose une question à Claude sur un passage sélectionné, directement dans un document cité par une fiche.",
   "author": "Hugo Marx",
   "isDesktopOnly": true
 }
